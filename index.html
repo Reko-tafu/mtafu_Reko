@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
     <meta charset="UTF-8">
-    <title>mタフ Evolution 5.7</title>
+    <title>mタフ Evolution 5.8</title>
     <style>
         body { font-family: sans-serif; background: #eceff1; padding: 20px; margin: 0; overflow: hidden; }
         .chat-container { max-width: 600px; margin: 0 auto; background: white; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); padding: 20px; display: none; }
@@ -64,7 +64,7 @@
 </div>
 
 <div class="chat-container" id="mainContainer">
-    <h2>mタフ・アルティメット Evolution 5.7</h2>
+    <h2>mタフ・アルティメット Evolution 5.8</h2>
     <div class="chat-box" id="chatBox">
         <div class="message system-msg" id="statusMsg">システム: mタフの完全記憶システムを同期しています。初回は少し待っててね...</div>
     </div>
@@ -83,6 +83,10 @@
     let attentionKeywords = [];   
     let lastAiKeyword = "";       
     let topicHistoryStack = [];
+
+    // 💡【新機能】3ターン連続ラリーを拘束するためのステート管理
+    let rallyCount = 0; 
+    let rallyTopic = "";
 
     // デフォルトのベース記憶
     const defaultTopicPool = {
@@ -107,12 +111,11 @@
         "生物・遺伝": ["遺伝の話って深掘りするとキリがないよな。レイは生き物の進化で一番不思議に思うことって何？", "人間が交配をコントロールしてきた歴史も面白いよね。カイコ以外に気になる家畜化された生物とかいる？"],
         "古生物・化石": ["化石の模様から当時の生態系をデータ分析するの、マジで熱いよな。レイはどの時代の絶滅イベントに一番興味ある？", "プロレカニティダス目の生き残り戦略とか、現代のビジネスや生存戦略にも応用できそうじゃない？"],
         "データサイエンス": ["統計って、データの見せ方一つで説得力がガラッと変わるから面白いよね。レイはPythonの視覚化でよく使うライブラリとかある？"],
-        "キャリア・将来": ["ガチのプロフェッショナルとして高収入を狙うの、男のロマンだよな。レイは将来、どんな専門スキルを一番極めたいと考えてる？"],
+        "キャリア・将来": ["ガチのプロフェッショナルとして高収入を狙うの、男のロマンだよな。レイは将来, どんな専門スキルを一番極めたいと考えてる？"],
         "こんにちは": ["今日はどんな1日だった？最近気になってる話題とかあれば、タフに教えてよ！"],
         "デフォルト": ["これについて、レイはどう思う？もっと詳しく聞かせてよ！", "タフはこれめっちゃ面白い概念だと思うんだけど、レイの意見も聞いてみたいな。"]
     };
 
-    // 感情ミラーリング＆シチュエーション別の相槌マトリックス
     const aizuchiMatrix = {
         "ショート": ["あ〜、その話か！", "お、〇〇ね。", "なるほどね、分かるわ。"],
         "エキサイト": ["マジで！？それ最高じゃん！", "お、テンション高いな！最高！", "うおおお、それマジで熱いテーマだわ！"],
@@ -121,11 +124,18 @@
         "質問モード": ["お、タフの意見が聞きたい感じ？タフ的にはさ、", "その質問待ってました（笑）タフの持論を語らせてもらうと、", "うお、そこに目を付けるの鋭いね！タフの意見としてはさ、", "質問のセンスがいいね〜。これに関してはね、"]
     };
 
-    // 日本語のあらゆる疑問形を網羅するクエスチョン・パース辞書
     const questionKeywords = [
         "？", "?", "どう思う", "教えて", "何", "なに", "どこ", "だれ", "誰", "いつ", "なぜ", "なんで", 
         "どうやって", "どうなる", "知ってる", "しってる", "やり方", "方法", "ですか", "なの", "なのか", 
         "か？", "っけ", "あるの", "ないの", "どうして", "教えろ"
+    ];
+
+    // 💡3ターンラリー中にmタフから繰り出す自発的な深掘り質問の弾薬
+    const deepRallyQuestions = [
+        "それってさ、誰と一緒にやった（あった）の？めっちゃ気になるわ！",
+        "どこでそんなことしてたんだい？タフにも場所教えてよ！",
+        "それやってみて、一番テンション上がった瞬間はどこだった？",
+        "他には何か面白い出来事とかなかった？もっとディープに聞かせてよ！"
     ];
 
     let topicPool = JSON.parse(localStorage.getItem("mtafu_topicPool")) || defaultTopicPool;
@@ -163,12 +173,10 @@
 
         try {
             extractor = await window.pipeline('feature-extraction', 'Xenova/paraphrase-multilingual-MiniLM-L12-v2');
-            
             for (let kw of keywords) {
                 const emb = await getEmbedding(kw);
                 keywordEmbeddings.push(emb);
             }
-            
             if (userName) {
                 document.getElementById("statusMsg").innerText = `mタフ「おかえり、${userName}！起動したよ、今日も色々話そうぜ」`;
                 document.getElementById("userInput").placeholder = "メッセージを入力...";
@@ -177,7 +185,6 @@
                 document.getElementById("statusMsg").innerText = "mタフ「起動したよ。まずは名前を教えておくれ」";
                 document.getElementById("userInput").placeholder = "名前を入力してね...";
             }
-            
             document.getElementById("userInput").disabled = false;
             document.getElementById("sendBtn").disabled = false;
         } catch (e) {
@@ -249,7 +256,26 @@
             return;
         }
 
-        // 連想型対話学習モード
+        // 💡【新機能：3ターン連続深掘りラリーの割り込みロジック】
+        if (rallyCount > 0) {
+            addMessage("mタフ「（話をめっちゃ聞いてる...）」", "ai-msg-temp");
+            setTimeout(() => {
+                removeTempMessage();
+                rallyCount--; // ラリーカウントを1減らす
+                
+                if (rallyCount === 1) {
+                    // ラリー2回目の返答と次の質問
+                    addMessage(`mタフ「ほうほう、そうだったんか！『${userText}』ね、それは面白いわ！\n\nそういえばさ、それについて他には何かハプニングとか面白いエピソードはなかった？もっと詳しく教えてよ、${userName}！」`, "ai-msg");
+                } else if (rallyCount === 0) {
+                    // ラリー完走（3回目）の締めくくり
+                    addMessage(`mタフ「あはは、なるほどね！『${rallyTopic}』にまつわる話、色々聞けてめちゃくちゃ楽しかったわ！レイ、教えてくれて本当にサンキューな。また一つ賢くなれた気がするよ（笑）」`, "ai-msg");
+                    rallyTopic = ""; // ラリー終了
+                }
+            }, 600);
+            return;
+        }
+
+        // 連想型対話学習モード（ここが今回大変化！）
         if (isLearning) {
             addMessage("mタフ「（新しい連想・ラリー記憶を構築中...）」", "ai-msg-temp");
             const newReply = userText;
@@ -263,9 +289,16 @@
             keywords.push(unknownWord);
             const newEmb = await getEmbedding(unknownWord);
             keywordEmbeddings.push(newEmb);
+            
             removeTempMessage();
-            addMessage(`mタフ「なるほどね、覚えたわ。これからは『${unknownWord}』って言われたらそう返すよ。教えてくれてありがとな、${userName}！」`, "ai-msg");
-            currentStoryContext += ` 新しい言葉「${unknownWord}」を学習した。`;
+            
+            // 💡【進化：学習直後に、即座に3ターン強制深掘りラリーを仕掛ける！】
+            rallyCount = 2; // あと2回、強制的にこの話題のラリーを維持する
+            rallyTopic = unknownWord;
+            
+            addMessage(`mタフ「なるほどね、覚えたわ！これからは『${unknownWord}』って言われたら『${newReply}』って返すよ。教えてくれてありがとな！\n\n…あ、そういえばさ、その『${unknownWord}』のことなんだけど、それって誰と一緒にやった（あった）の？タフに教えてよ、${userName}！」`, "ai-msg");
+            
+            currentStoryContext = `新しい言葉「${unknownWord}」を学習し、深掘りラリーを開始した。`;
             isLearning = false; unknownWord = "";
             saveMemoryToDevice();
             return;
@@ -292,7 +325,7 @@
             if (previousTopic) {
                 addMessage(`mタフ「あ、悪りぃ！『${lastAiKeyword}』の話は的外れだったか（笑）」`, "ai-msg");
                 setTimeout(() => {
-                    addMessage(`mタフ「じゃあさ、さっき話してた『${previousTopic}』の続きに戻ろうぜ、${userName}。そっちの方がレイに合ってるわ」`, "ai-msg");
+                    addMessage(`mタフ cuffs 「じゃあさ、さっき話してた『${previousTopic}』の続きに戻ろうぜ、${userName}。そっちの方がレイに合ってるわ」`, "ai-msg");
                 }, 600);
                 lastAiKeyword = previousTopic;
                 currentStoryContext = `レイに話を否定されたので、1手前の『${previousTopic}』の文脈に会話を巻き戻した。`;
@@ -320,27 +353,20 @@
             }
         }
         
-        // 🌟【大改良：連想語・部分一致対応の超強力防衛ロジック】
-        // キーワードそのもの（ゲームなど）だけでなく、連想ウェブの重要ワード（化石、Unityなど）が
-        // 部分一致で含まれていた場合も、あらすじを完全に無視して「その単語単体」で最優先処理させる！
+        // 強力防衛ロジック
         let exactKeywordMatch = keywords.find(k => userText === k || userText.includes(k));
-        
-        // 連想ウェブの蜘蛛の巣マップから、入力された単語が含まれているか逆引きする
         if (!exactKeywordMatch) {
             for (let kw of keywords) {
                 if (semanticWeb[kw]) {
                     let hasAssociatedWord = semanticWeb[kw].some(aw => userText.includes(aw));
-                    if (hasAssociatedWord) {
-                        exactKeywordMatch = kw; // 蜘蛛の巣に引っかかったトピックを特急ショートカットに指定！
-                        break;
-                    }
+                    if (hasAssociatedWord) { exactKeywordMatch = kw; break; }
                 }
             }
         }
 
         let blendedContext = "";
         if (exactKeywordMatch) {
-            blendedContext = exactKeywordMatch; // 文脈のノイズを取り除き、純粋なキーワードに固定する！
+            blendedContext = exactKeywordMatch; 
         } else {
             blendedContext = `[これまでの流れ: ${currentStoryContext}] [注目単語: ${attentionKeywords.join(", ")}] 現在の入力: ${userText}`;
         }
@@ -373,11 +399,11 @@
             lastAiKeyword = matchedKeyword;
             currentStoryContext = `直前まで${matchedKeyword}の話（${randomReply.slice(0, 15)}...）をしていた。`;
 
-            // クエスチョン・パース辞書による質問探知
+            // 質問探知
             let isQuestion = questionKeywords.some(qk => userText.includes(qk));
             let chosenAizuchi = "";
             
-            // テンション・ミラーリングシステム
+            // テンション・ミラーリング
             if (isQuestion) {
                 chosenAizuchi = aizuchiMatrix["質問モード"][Math.floor(Math.random() * aizuchiMatrix["質問モード"].length)];
             } else if (userText.includes("！") || userText.includes("!")) {
@@ -396,6 +422,7 @@
                 addMessage(`mタフ「${chosenAizuchi}\n${randomReply}${nameSuffix} \n\n${randomFollowUp}」`, "ai-msg");
             }, 400);
         } 
+        // ❌ 引き出しにかすりもしなかった場合（対話学習突入）
         else {
             addMessage(`mタフ「『${userText}』か。タフの知識にない言葉だわ」`, "ai-msg");
             setTimeout(() => {
@@ -404,8 +431,8 @@
             }, 600);
         }
 
-        // 歴史に基づいた自発的な振り返りトーク（3回に1回）
-        if (chatTurns % 3 === 0 && topicHistoryStack.length > 1) {
+        // 歴史に基づいた自発的な振り返りトーク
+        if (chatTurns % 3 === 0 && topicHistoryStack.length > 1 && rallyCount === 0) {
             setTimeout(() => {
                 let pastTopics = topicHistoryStack.filter(t => t !== lastAiKeyword);
                 if (pastTopics.length > 0) {
