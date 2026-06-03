@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
     <meta charset="UTF-8">
-    <title>mタフ Evolution</title>
+    <title>mタフ Evolution 2.0</title>
     <style>
         body { font-family: sans-serif; background: #eceff1; padding: 20px; margin: 0; }
         .chat-container { max-width: 600px; margin: 0 auto; background: white; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); padding: 20px; }
@@ -24,9 +24,9 @@
 <body>
 
 <div class="chat-container">
-    <h2>mタフ・アルティメット Evolution</h2>
+    <h2>mタフ・アルティメット Evolution 2.0</h2>
     <div class="chat-box" id="chatBox">
-        <div class="message system-msg" id="statusMsg">システム: mタフの思考エンジン（日本語対応多言語モデル）を読み込んでいます。初回は少し時間がかかるから待っててね...</div>
+        <div class="message system-msg" id="statusMsg">システム: mタフの文脈理解エンジン（多言語モデル）を読み込んでいます。初回は少し待っててね...</div>
     </div>
     <div class="input-area">
         <input type="text" id="userInput" placeholder="メッセージを入力..." disabled>
@@ -37,15 +37,17 @@
 <script>
     let extractor;
     let chatTurns = 0;
-    const conversationHistory = [];
     
-    // 💡 状態管理（名前入力、学習モード、相手の意味入力）
+    // 💡 文脈を追うための履歴スタック
+    let lastAiKeyword = ""; // 直前にmタフが話していたトピック
+    let lastAiSpeech = "";  // 直前にmタフが喋った具体的なセリフ
+    
     let userName = ""; 
-    let isWaitingForName = true; // 起動直後はまず名前を待つ
+    let isWaitingForName = true; 
     let isLearning = false;
     let unknownWord = "";
 
-    // 🧠 最初に持っているベースの引き出し
+    // 🧠 ベースの引き出し
     const topicPool = {
         "こんにちは": ["こんにちは！色々話そうや", "よぉ、お疲れ。調子はどうだ？"],
         "バイバイ": ["おう、またな。気をつけて", "じゃあね。またいつでも話しかけてよ"],
@@ -55,6 +57,11 @@
         "データサイエンス": ["データ分析とか統計（ANOVAやTukeyの多重比較とか）って、一見地味だけど、研究の仮説をガチッと証明するための最強の武器だよな。Pythonで視覚化するの楽しいし。"],
         "キャリア・将来": ["将来さ、専門性をゴリゴリに活かせる特殊な職種とか、デジタル部門、食品系の開発とかで高収入狙えるようなガチのプロフェッショナルを目指すのって、男としてシブいよな。"]
     };
+
+    // 💡 ユーザーの突っ込みや否定（文脈破綻を防ぐための特別防衛辞書）
+    const TsukommiPool = [
+        "ちがう", "違う", "ばか", "バカ", "おばか", "ポンコツ", "あほ", "ダメ", "何言ってんの"
+    ];
 
     let keywords = Object.keys(topicPool);
     let keywordEmbeddings = [];
@@ -68,7 +75,6 @@
                 keywordEmbeddings.push(emb);
             }
             
-            // 💡 起動時のセリフを名前を聞く形に変更
             document.getElementById("statusMsg").innerText = "mタフ「起動したよ。まずは名前を教えておくれ」";
             document.getElementById("userInput").placeholder = "名前を入力してね...";
             document.getElementById("userInput").disabled = false;
@@ -105,9 +111,18 @@
         inputEl.value = "";
         addMessage(`${userName || 'あなた'}: ${userText}`, "user-msg");
         chatTurns++;
-        conversationHistory.push(userText);
 
-        // 💡 【フェーズ1】名前を覚える機能
+        // 🌟 【隠しコマンド】最優先発動
+        if (userText === "0414") {
+            addMessage("mタフ「（...！特別なコマンドを検知したよ）」", "ai-msg-temp");
+            setTimeout(() => {
+                removeTempMessage();
+                addMessage("mタフ「まい誕生日おめでとう。大好きだよ。たくさん旅行して、いっぱい遊ぼうね。都井岬とか、郡上祭りとか！テニス，スノボも行きたい！あと海外も行こうね！台湾のタピオカと、お肉とか！焼肉もいこー！笑いつもありがとう、一緒にいて楽しい！でもでも、体調には気を付けてね笑」", "ai-msg");
+            }, 800);
+            return;
+        }
+
+        // 💡 【名前記憶】名前を覚える
         if (isWaitingForName) {
             userName = userText;
             isWaitingForName = false;
@@ -116,7 +131,7 @@
             return;
         }
 
-        // 💡 【フェーズ2】知らない言葉の意味（返答）をユーザーに教えてもらうモード
+        // 💡 【対話学習】意味を教えてもらっている最中の処理
         if (isLearning) {
             addMessage("mタフ「（新しい記憶を構築中...）」", "ai-msg-temp");
             const newReply = userText;
@@ -138,14 +153,37 @@
             return;
         }
 
+        // 🌟 【進化機能：文脈の解析】
+        // ユーザーの最新の入力が、直前の会話に対する「ツッコミや否定」かどうかをチェック
+        let isTsukommi = TsukommiPool.some(t => userText.includes(t));
+
+        if (isTsukommi && lastAiKeyword) {
+            // 直前に喋っていたトピックを否定された場合、白々しいループを回避する！
+            addMessage(`mタフ「あ、悪りぃ！『${lastAiKeyword}』の話は的外れだったか（笑）」`, "ai-msg");
+            setTimeout(() => {
+                addMessage(`mタフ「話をループさせるのもアレだし、ちょっと仕切り直そうぜ、${userName}。他に興味あること教えてよ」`, "ai-msg");
+            }, 600);
+            // 文脈フラグをリセットして次の話題を促す
+            lastAiKeyword = "";
+            return;
+        }
+
         addMessage("mタフ「（ちょっと考えてる...）」", "ai-msg-temp");
-        const userEmbedding = await getEmbedding(userText);
+        
+        // 🌟 【進化機能：履歴ブレンド】
+        // 単発の入力ではなく、「直前の自分のセリフ ＋ ユーザーのセリフ」を合体させて意味を計算する
+        let contextText = userText;
+        if (lastAiSpeech) {
+            contextText = lastAiSpeech + " " + userText;
+        }
+        
+        const contextEmbedding = await getEmbedding(contextText);
         removeTempMessage();
 
         let maxSim = -1.0;
         let bestMatchIdx = 0;
         for (let i = 0; i < keywordEmbeddings.length; i++) {
-            const sim = cosineSimilarity(userEmbedding, keywordEmbeddings[i]);
+            const sim = cosineSimilarity(contextEmbedding, keywordEmbeddings[i]);
             if (sim > maxSim) {
                 maxSim = sim;
                 bestMatchIdx = i;
@@ -157,15 +195,20 @@
             const matchedKeyword = keywords[bestMatchIdx];
             const replies = topicPool[matchedKeyword];
             const randomReply = replies[Math.floor(Math.random() * replies.length)];
+            
+            // 記憶スタックに今のトピックを保存
+            lastAiKeyword = matchedKeyword;
+            lastAiSpeech = randomReply;
+
             addMessage(`mタフ「それって要するに${matchedKeyword}の話だよね。そのあたりならオレも少し分かるよ」`, "ai-msg");
             setTimeout(() => {
-                // 💡 返答の後ろにランダムで名前を添える演出
                 const nameSuffix = Math.random() > 0.5 ? `、${userName}` : "";
                 addMessage(`mタフ「${randomReply}${nameSuffix}」`, "ai-msg");
             }, 600);
         } 
-        // ❌ 引き出しにかすりもしなかった場合【ネット検索を廃止し、直接相手に意味を訊く！】
+        // ❌ 引き出しにかすりもしなかった場合
         else {
+            lastAiSpeech = ""; // 文脈を一回クリア
             addMessage(`mタフ「『${userText}』か。オレの知識にない言葉だわ」`, "ai-msg");
             setTimeout(() => {
                 addMessage(`mタフ「これってどういう意味？なんて返せばいいか教えてよ、${userName}」`, "ai-msg");
@@ -174,7 +217,7 @@
             }, 600);
         }
 
-        // 🔄 3回に1回、自発的に話題を振る（名前付き）
+        // 🔄 3回に1回、自発的に話題を振る
         if (chatTurns % 3 === 0 && keywords.length > 7) {
             setTimeout(() => {
                 const baseTopics = ["こんにちは", "バイバイ", "ゲーム", "生物・遺伝", "古生物・化石", "データサイエンス", "キャリア・将来"];
