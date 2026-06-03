@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
     <meta charset="UTF-8">
-    <title>mタフ・アルティメット Web版</title>
+    <title>mタフ Evolution</title>
     <style>
         body { font-family: sans-serif; background: #eceff1; padding: 20px; margin: 0; }
         .chat-container { max-width: 600px; margin: 0 auto; background: white; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); padding: 20px; }
@@ -24,9 +24,9 @@
 <body>
 
 <div class="chat-container">
-    <h2>mタフ・アルティメット</h2>
+    <h2>mタフ・アルティメット Evolution</h2>
     <div class="chat-box" id="chatBox">
-        <div class="message system-msg" id="statusMsg">システム: mタフの思考エンジン（AIモデル）を読み込んでいます。初回は数十秒かかるから、ちょっと待っててね...</div>
+        <div class="message system-msg" id="statusMsg">システム: mタフの思考エンジン（日本語対応多言語モデル）を読み込んでいます。初回は少し時間がかかるから待っててね...</div>
     </div>
     <div class="input-area">
         <input type="text" id="userInput" placeholder="メッセージを入力..." disabled>
@@ -38,9 +38,17 @@
     let extractor;
     let chatTurns = 0;
     const conversationHistory = [];
+    
+    // 💡 状態管理（名前入力、学習モード、相手の意味入力）
+    let userName = ""; 
+    let isWaitingForName = true; // 起動直後はまず名前を待つ
+    let isLearning = false;
+    let unknownWord = "";
 
-    // 🧠 最初に持っている「ベースの引き出し」
+    // 🧠 最初に持っているベースの引き出し
     const topicPool = {
+        "こんにちは": ["こんにちは！色々話そうや", "よぉ、お疲れ。調子はどうだ？"],
+        "バイバイ": ["おう、またな。気をつけて", "じゃあね。またいつでも話しかけてよ"],
         "ゲーム": ["最近おもしろいゲームあった？オレはUnityとかの3Dゲームの仕組みに興味あるんだよね。", "ゲームってさ、グラフィックも大事だけど、操作性とかロジックの気持ちよさが命だと思うわ。"],
         "生物・遺伝": ["生き物の体って不思議だよな。染色体の異常とか、遺伝子の突然変異圧とかで進化の方向が変わるの、マジでロマンあるわ。", "silkworm（カイコ）の遺伝子研究とか、あれだけ人間に家畜化された生物の謎って深すぎるよな。"],
         "古生物・化石": ["大昔の絶滅イベント（P/T境界とかK/Pg境界）の話、ゾクゾクしない？アンモナイトの殻の『付加成長』のギザギザ模様（縫合線）とか、あれ進化の歴史が刻まれてて最高にカッコいいんだよ。", "プロレカニティダス目の絶滅を生き延びた戦略とか、古生物の進化ってデータサイエンス的に見てもめちゃくちゃ面白い。"],
@@ -48,38 +56,34 @@
         "キャリア・将来": ["将来さ、専門性をゴリゴリに活かせる特殊な職種とか、デジタル部門、食品系の開発とかで高収入狙えるようなガチのプロフェッショナルを目指すのって、男としてシブいよな。"]
     };
 
-    // 意味のベクトルを保管する場所
     let keywords = Object.keys(topicPool);
     let keywordEmbeddings = [];
 
-    // 🚀 起動時にAIモデルをブラウザにロードする処理
     window.addEventListener('DOMContentLoaded', async () => {
         try {
-            // 軽量で高性能な日本語対応の埋め込み（ベクトル変換）モデルをロード
-            extractor = await window.pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2');
+            extractor = await window.pipeline('feature-extraction', 'Xenova/paraphrase-multilingual-MiniLM-L12-v2');
             
-            // 初期のキーワードをすべてベクトル化して記憶する
             for (let kw of keywords) {
                 const emb = await getEmbedding(kw);
                 keywordEmbeddings.push(emb);
             }
             
-            document.getElementById("statusMsg").innerText = "mタフ「起動したよ。色々話しながら、オレの知らないことも教えてよ」";
+            // 💡 起動時のセリフを名前を聞く形に変更
+            document.getElementById("statusMsg").innerText = "mタフ「起動したよ。まずは名前を教えておくれ」";
+            document.getElementById("userInput").placeholder = "名前を入力してね...";
             document.getElementById("userInput").disabled = false;
             document.getElementById("sendBtn").disabled = false;
         } catch (e) {
-            document.getElementById("statusMsg").innerText = "エラー: AI脳みその読み込みに失敗したわ。リロードしてみて。";
+            document.getElementById("statusMsg").innerText = "エラー: 脳みそのロードに失敗したわ。";
             console.error(e);
         }
     });
 
-    // 文字をベクトル（数字の配列）に変換する関数
     async function getEmbedding(text) {
         const output = await extractor(text, { pooling: 'mean', normalize: true });
         return Array.from(output.data);
     }
 
-    // 数学的に意味の近さを計算する（コサイン類似度）
     function cosineSimilarity(vecA, vecB) {
         let dotProduct = 0.0;
         let normA = 0.0;
@@ -93,48 +97,51 @@
         return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
     }
 
-    // 🌐 外の世界（Wikipedia）の知識をハッキングする関数
-    async function fetchExternalKnowledge(word) {
-        try {
-            const url = `https://ja.wikipedia.org/w/api.php?action=query&format=json&prop=extracts&exintro=1&explaintext=1&titles=${encodeURIComponent(word)}&origin=*`;
-            const res = await fetch(url);
-            const data = await res.json();
-            const pages = data.query.pages;
-            const pageId = Object.keys(pages)[0];
-            if (pageId !== "-1") {
-                const extract = pages[pageId].extract;
-                // 最初の3つの文章くらいを抜き出す
-                const summary = extract.split(/[。]/).slice(0, 2).join("。") + "ってことらしいね。";
-                return summary;
-            }
-        } catch (e) {
-            console.error(e);
-        }
-        return null;
-    }
-
-    // メッセージ送信ボタンが押された時のメインロジック
     async function sendMessage() {
         const inputEl = document.getElementById("userInput");
         const userText = inputEl.value.trim();
         if (!userText) return;
 
         inputEl.value = "";
-        addMessage(`あなた: ${userText}`, "user-msg");
+        addMessage(`${userName || 'あなた'}: ${userText}`, "user-msg");
         chatTurns++;
         conversationHistory.push(userText);
 
-        if (userText === "終了") {
-            addMessage("mタフ「お疲れ。色々話せて楽しかったわ、またね」", "ai-msg");
+        // 💡 【フェーズ1】名前を覚える機能
+        if (isWaitingForName) {
+            userName = userText;
+            isWaitingForName = false;
+            document.getElementById("userInput").placeholder = "メッセージを入力...";
+            addMessage(`mtafu「よろしくな、${userName}。色々話しながら、オレの知らないことも教えてよ」`, "ai-msg");
             return;
         }
 
-        // ユーザーの入力内容をベクトル化
+        // 💡 【フェーズ2】知らない言葉の意味（返答）をユーザーに教えてもらうモード
+        if (isLearning) {
+            addMessage("mタフ「（新しい記憶を構築中...）」", "ai-msg-temp");
+            const newReply = userText;
+            topicPool[unknownWord] = [newReply];
+            
+            keywords.push(unknownWord);
+            const newEmb = await getEmbedding(unknownWord);
+            keywordEmbeddings.push(newEmb);
+            
+            removeTempMessage();
+            addMessage(`mタフ「なるほどね、覚えたわ。これからは『${unknownWord}』って言われたらそう返すよ。教えてくれてありがとな、${userName}！」`, "ai-msg");
+            isLearning = false;
+            unknownWord = "";
+            return;
+        }
+
+        if (userText === "終了") {
+            addMessage(`mタフ「お疲れ。色々話せて楽しかったわ、またね、${userName}」`, "ai-msg");
+            return;
+        }
+
         addMessage("mタフ「（ちょっと考えてる...）」", "ai-msg-temp");
         const userEmbedding = await getEmbedding(userText);
         removeTempMessage();
 
-        // 既存の引き出しと意味の類似度を総当たり計算
         let maxSim = -1.0;
         let bestMatchIdx = 0;
         for (let i = 0; i < keywordEmbeddings.length; i++) {
@@ -145,46 +152,36 @@
             }
         }
 
-        // ⭕ 意味が近い引き出し（類似度 0.6 以上）があった場合
-        if (maxSim >= 0.6) {
+        // ⭕ 意味が近い引き出しがあった場合
+        if (maxSim >= 0.75) {
             const matchedKeyword = keywords[bestMatchIdx];
             const replies = topicPool[matchedKeyword];
             const randomReply = replies[Math.floor(Math.random() * replies.length)];
             addMessage(`mタフ「それって要するに${matchedKeyword}の話だよね。そのあたりならオレも少し分かるよ」`, "ai-msg");
             setTimeout(() => {
-                addMessage(`mタフ「${randomReply}」`, "ai-msg");
+                // 💡 返答の後ろにランダムで名前を添える演出
+                const nameSuffix = Math.random() > 0.5 ? `、${userName}` : "";
+                addMessage(`mタフ「${randomReply}${nameSuffix}」`, "ai-msg");
             }, 600);
         } 
-        // ❌ 知らない言葉が来た場合【自動検索モード】
+        // ❌ 引き出しにかすりもしなかった場合【ネット検索を廃止し、直接相手に意味を訊く！】
         else {
-            addMessage("mタフ「（ちょっと待ってね、その言葉を調べてみる...）」", "ai-msg-temp");
-            const externalInfo = await fetchExternalKnowledge(userText);
-            removeTempMessage();
-
-            if (externalInfo && externalInfo.length > 10) {
-                const newReply = `その『${userText}』についてちょっと調べてみたんだけど、${externalInfo} なかなか面白い概念だね。オレの引き出しに入れておくわ`;
-                topicPool[userText] = [newReply];
-                
-                // 新しい知識をベクトル化して引き出しを拡張
-                keywords.push(userText);
-                const newEmb = await getEmbedding(userText);
-                keywordEmbeddings.push(newEmb);
-
-                addMessage(`mタフ「${newReply}」`, "ai-msg");
-            } else {
-                // ネットでも見つからない場合
-                addMessage(`mタフ「『${userText}』か。オレの知識にもないし、ネットで調べてもうまく出てこなかったわ」`, "ai-msg");
-            }
+            addMessage(`mタフ「『${userText}』か。オレの知識にない言葉だわ」`, "ai-msg");
+            setTimeout(() => {
+                addMessage(`mタフ「これってどういう意味？なんて返せばいいか教えてよ、${userName}」`, "ai-msg");
+                isLearning = true;
+                unknownWord = userText;
+            }, 600);
         }
 
-        // 🔄 3回に1回、自発的に新しい話題を展開する
-        if (chatTurns % 3 === 0 && keywords.length > 5) {
+        // 🔄 3回に1回、自発的に話題を振る（名前付き）
+        if (chatTurns % 3 === 0 && keywords.length > 7) {
             setTimeout(() => {
-                const baseTopics = ["ゲーム", "生物・遺伝", "古生物・化石", "データサイエンス", "キャリア・将来"];
+                const baseTopics = ["こんにちは", "バイバイ", "ゲーム", "生物・遺伝", "古生物・化石", "データサイエンス", "キャリア・将来"];
                 const learnedTopics = keywords.filter(k => !baseTopics.includes(k));
                 const chosenTopic = learnedTopics.length > 0 ? learnedTopics[Math.floor(Math.random() * learnedTopics.length)] : keywords[Math.floor(Math.random() * keywords.length)];
-                addMessage(`mタフ「そういえば、さっき話に出てきた『${chosenTopic}』のことなんだけど、もう少し深掘りしてみない？」`, "ai-msg");
-            }, 1500);
+                addMessage(`mタフ「そういえばさ、${userName}。さっき話に出てきた『${chosenTopic}』のことなんだけど、もう少し深掘りしてみない？」`, "ai-msg");
+            }, 1800);
         }
     }
 
